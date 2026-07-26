@@ -27,12 +27,12 @@ bool DaqController::open(const QString &portName, qint32 baudRate)
         return false;
     }
 
-    // Many USB-CDC firmware stacks (including Arduino_STM32/libmaple)
-    // gate data transmission on isConnected(), which reflects the DTR
-    // line, not just enumeration. Terminal apps like TeraTerm assert
-    // this automatically; QSerialPort does not unless told to.
+    // Many USB-CDC firmware stacks (including Arduino_STM32/libmaple) gate
+    // data transmission on isConnected(), which reflects DTR, not just
+    // enumeration. Terminal apps assert this automatically; QSerialPort
+    // does not unless told to.
     m_port.setDataTerminalReady(true);
-    m_port.setRequestToSend(true);   // some stacks also check RTS - harmless to set either way
+    m_port.setRequestToSend(true);
 
     m_rxBuffer.clear();
     m_expectingStatusLine = false;
@@ -44,6 +44,7 @@ void DaqController::close()
 {
     if (m_port.isOpen()) {
         stopStreaming();
+        stopLogging();
         m_port.waitForBytesWritten(100);
         m_port.setDataTerminalReady(false);
         m_port.close();
@@ -85,6 +86,12 @@ void DaqController::setDualChannelMode()
     sendRaw(QByteArray("M1"));
 }
 
+void DaqController::setSampleRateHz(quint32 hz)
+{
+    QByteArray cmd = "R" + QByteArray::number(hz) + "\r";
+    sendRaw(cmd);
+}
+
 void DaqController::queryStatus()
 {
     // Only safe while stopped - status text can interleave with binary
@@ -92,6 +99,29 @@ void DaqController::queryStatus()
     // the parser "this chunk is text, not samples."
     m_expectingStatusLine = true;
     sendRaw("?");
+}
+
+bool DaqController::startLogging(const QString &filePath)
+{
+    stopLogging();
+
+    m_logFile = new QFile(filePath, this);
+    if (!m_logFile->open(QIODevice::WriteOnly)) {
+        emit serialError("Failed to open log file: " + m_logFile->errorString());
+        delete m_logFile;
+        m_logFile = nullptr;
+        return false;
+    }
+    return true;
+}
+
+void DaqController::stopLogging()
+{
+    if (m_logFile) {
+        m_logFile->close();
+        delete m_logFile;
+        m_logFile = nullptr;
+    }
 }
 
 void DaqController::onReadyRead()
@@ -108,13 +138,12 @@ void DaqController::onReadyRead()
 void DaqController::tryExtractStatusLine()
 {
     int idx = m_rxBuffer.indexOf("\r\n");
-    if (idx < 0) return;   // wait for more data
+    if (idx < 0) return;
 
     QByteArray line = m_rxBuffer.left(idx);
     m_rxBuffer.remove(0, idx + 2);
     m_expectingStatusLine = false;
 
-    // Expected format from firmware: "STATE=%d OVR=%lu MODE=%d PIN=%d"
     int state = -1, mode = -1, pin = -1;
     quint32 overruns = 0;
     for (const QByteArray &part : line.split(' ')) {
@@ -125,16 +154,19 @@ void DaqController::tryExtractStatusLine()
     }
     emit statusReceived(state, overruns, mode, pin);
 
-    // Any leftover bytes after the status line could be the start of
-    // binary data if a mode change/query landed right at a stream
-    // boundary - fall through to binary parsing for whatever remains.
     tryExtractBinaryFrames();
 }
 
 void DaqController::tryExtractBinaryFrames()
 {
     while (m_rxBuffer.size() >= BytesPerBuffer) {
-        const quint16 *raw = reinterpret_cast<const quint16 *>(m_rxBuffer.constData());
+        const char *rawBytes = m_rxBuffer.constData();
+
+        if (m_logFile) {
+            m_logFile->write(rawBytes, BytesPerBuffer);
+        }
+
+        const quint16 *raw = reinterpret_cast<const quint16 *>(rawBytes);
         // STM32 and typical PC hosts are both little-endian; no byte-swap
         // needed here, but don't assume this if porting to a big-endian host.
 

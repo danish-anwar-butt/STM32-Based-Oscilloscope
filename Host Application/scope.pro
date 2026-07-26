@@ -16,6 +16,7 @@ SOURCES += \
 
 HEADERS += \
     daqcontroller.h \
+    fftw3.h \
     mainwindow.h \
     qcustomplot.h
 
@@ -28,3 +29,15 @@ QMAKE_CXXFLAGS += -Wa,-mbig-obj
 qnx: target.path = /tmp/$${TARGET}/bin
 else: unix:!android: target.path = /opt/$${TARGET}/bin
 !isEmpty(target.path): INSTALLS += target
+
+win32 {
+    # Adjust these two paths to wherever your FFTW3 install actually is.
+    # If using vcpkg: typically <vcpkg_root>/installed/x64-windows/include
+    # and .../lib, with the .lib name matching whatever vcpkg produced
+    # (commonly fftw3.lib for the non-static build).
+    #
+    LIBS += -L$$PWD/fftw3/lib -lfftw3-3
+}
+unix {
+    LIBS += -lfftw3
+}

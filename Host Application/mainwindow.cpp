@@ -5,12 +5,18 @@
 #include <QPushButton>
 #include <QLabel>
 #include <QDial>
+#include <QGroupBox>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
 #include <QWidget>
 #include <QSerialPortInfo>
 #include <QFont>
+#include <QTimer>
+#include <QWheelEvent>
+#include <QFileDialog>
+#include <QtMath>
+#include <cmath>
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
@@ -18,74 +24,110 @@ MainWindow::MainWindow(QWidget *parent)
     m_daq = new DaqController(this);
 
     auto *central = new QWidget(this);
-    auto *mainLayout = new QVBoxLayout(central);
+    auto *rootLayout = new QHBoxLayout(central);   // scope on left, controls on right
 
-    // --- Scope display (main area) ---
+    // --- Scope display (left, takes remaining space) ---
     m_scopeDisplay = new QCustomPlot();
-    mainLayout->addWidget(m_scopeDisplay, 1);
+    rootLayout->addWidget(m_scopeDisplay, 1);
 
-    // --- Control panel row ---
-    auto *panelRow = new QHBoxLayout();
+    // --- Right-side control panel ---
+    auto *controlPanel = new QWidget();
+    controlPanel->setFixedWidth(260);
+    auto *panelLayout = new QVBoxLayout(controlPanel);
 
-    // Port + connect group
-    auto *connGroup = new QVBoxLayout();
+    // Connection group
     m_portCombo = new QComboBox();
     auto *refreshBtn = new QPushButton("Refresh");
     m_connectBtn = new QPushButton("Connect");
-    connGroup->addWidget(new QLabel("PORT"));
-    connGroup->addWidget(m_portCombo);
-    connGroup->addWidget(refreshBtn);
-    connGroup->addWidget(m_connectBtn);
-    panelRow->addLayout(connGroup);
+    auto *connLayout = new QVBoxLayout();
+    connLayout->addWidget(m_portCombo);
+    connLayout->addWidget(refreshBtn);
+    connLayout->addWidget(m_connectBtn);
+    panelLayout->addWidget(makeGroup("CONNECTION", connLayout));
 
-    // Mode knob
+    // Mode + channel group (knobs side by side)
     m_modeDial = new QDial();
     m_modeDial->setRange(0, 1);
     m_modeDial->setNotchesVisible(true);
-    m_modeDial->setWrapping(false);
-    m_modeDial->setFixedSize(70, 70);
+    m_modeDial->setFixedSize(60, 60);
     m_modeValueLabel = new QLabel("SINGLE");
-    panelRow->addWidget(makeKnob("MODE", m_modeDial, m_modeValueLabel));
 
-    // Pin knob
     m_pinDial = new QDial();
     m_pinDial->setRange(0, 1);
     m_pinDial->setNotchesVisible(true);
-    m_pinDial->setWrapping(false);
-    m_pinDial->setFixedSize(70, 70);
+    m_pinDial->setFixedSize(60, 60);
     m_pinValueLabel = new QLabel("A0");
-    panelRow->addWidget(makeKnob("CH SEL", m_pinDial, m_pinValueLabel));
 
-    // Run controls
-    auto *runGroup = new QVBoxLayout();
-    m_startBtn   = new QPushButton("RUN");
-    m_stopBtn    = new QPushButton("STOP");
-    m_oneShotBtn = new QPushButton("SINGLE SHOT");
-    runGroup->addWidget(new QLabel("ACQUISITION"));
-    runGroup->addWidget(m_startBtn);
-    runGroup->addWidget(m_stopBtn);
-    runGroup->addWidget(m_oneShotBtn);
-    panelRow->addLayout(runGroup);
+    auto *modeRow = new QHBoxLayout();
+    modeRow->addWidget(makeKnob("MODE", m_modeDial, m_modeValueLabel));
+    modeRow->addWidget(makeKnob("CH SEL", m_pinDial, m_pinValueLabel));
+    panelLayout->addWidget(makeGroup("CHANNEL", modeRow));
 
-    panelRow->addStretch();
+    // Rate group
+    m_rateDial = new QDial();
+    m_rateDial->setRange(5, 1000);
+    m_rateDial->setSingleStep(m_rateStepKhz);
+    m_rateDial->setPageStep(m_rateStepKhz);
+    m_rateDial->setNotchesVisible(true);
+    m_rateDial->setFixedSize(60, 60);
+    m_rateDial->setValue(500);
+    m_rateValueLabel = new QLabel("500 kHz");
+    m_stepSizeBtn = new QPushButton("Step: 10 kHz");
 
-    mainLayout->addLayout(panelRow);
+    auto *rateLayout = new QVBoxLayout();
+    rateLayout->addWidget(makeKnob("RATE (total)", m_rateDial, m_rateValueLabel), 0, Qt::AlignHCenter);
+    rateLayout->addWidget(m_stepSizeBtn);
+    panelLayout->addWidget(makeGroup("SAMPLE RATE", rateLayout));
+
+    // Acquisition group
+    m_startBtn       = new QPushButton("RUN");
+    m_stopBtn        = new QPushButton("STOP");
+    m_oneShotBtn     = new QPushButton("SINGLE SHOT");
+    m_longCaptureBtn = new QPushButton("LONG CAPTURE: OFF");
+    auto *acqLayout = new QVBoxLayout();
+    acqLayout->addWidget(m_startBtn);
+    acqLayout->addWidget(m_stopBtn);
+    acqLayout->addWidget(m_oneShotBtn);
+    acqLayout->addWidget(m_longCaptureBtn);
+    panelLayout->addWidget(makeGroup("ACQUISITION", acqLayout));
+
+    // Display group: domain toggle + zoom reset
+    m_domainToggleBtn = new QPushButton("TIME DOMAIN");
+    m_domainToggleBtn->setCheckable(true);
+    m_resetZoomBtn = new QPushButton("RESET ZOOM");
+    auto *displayLayout = new QVBoxLayout();
+    displayLayout->addWidget(m_domainToggleBtn);
+    displayLayout->addWidget(m_resetZoomBtn);
+    panelLayout->addWidget(makeGroup("DISPLAY", displayLayout));
+
+    panelLayout->addStretch();
 
     m_statusLabel = new QLabel("Not connected");
-    mainLayout->addWidget(m_statusLabel);
+    m_statusLabel->setWordWrap(true);
+    panelLayout->addWidget(m_statusLabel);
+
+    rootLayout->addWidget(controlPanel);
 
     setCentralWidget(central);
-    resize(1100, 700);
+    resize(1150, 700);
     setWindowTitle("STM32 Blue Pill DAQ - Scope");
 
     setupScopeDisplay();
     applyDarkTheme();
     refreshPortList();
 
+    m_scopeDisplay->installEventFilter(this);
+
     connect(refreshBtn, &QPushButton::clicked, this, &MainWindow::refreshPortList);
     connect(m_connectBtn, &QPushButton::clicked, this, &MainWindow::onConnectClicked);
     connect(m_modeDial, &QDial::valueChanged, this, &MainWindow::onModeDialChanged);
     connect(m_pinDial, &QDial::valueChanged, this, &MainWindow::onPinDialChanged);
+    connect(m_rateDial, &QDial::valueChanged, this, &MainWindow::onRateDialMoved);
+    connect(m_rateDial, &QDial::sliderReleased, this, &MainWindow::onRateDialReleased);
+    connect(m_stepSizeBtn, &QPushButton::clicked, this, &MainWindow::onToggleStepSize);
+    connect(m_resetZoomBtn, &QPushButton::clicked, this, &MainWindow::onResetZoom);
+    connect(m_longCaptureBtn, &QPushButton::clicked, this, &MainWindow::onLongCaptureClicked);
+    connect(m_domainToggleBtn, &QPushButton::clicked, this, &MainWindow::onDomainToggled);
     connect(m_startBtn, &QPushButton::clicked, m_daq, &DaqController::startStreaming);
     connect(m_stopBtn, &QPushButton::clicked, m_daq, &DaqController::stopStreaming);
     connect(m_oneShotBtn, &QPushButton::clicked, m_daq, &DaqController::requestOneShot);
@@ -94,6 +136,24 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_daq, &DaqController::dualBufferReady, this, &MainWindow::onDualBuffer);
     connect(m_daq, &DaqController::statusReceived, this, &MainWindow::onStatus);
     connect(m_daq, &DaqController::serialError, this, &MainWindow::onError);
+
+    m_displayTimer = new QTimer(this);
+    connect(m_displayTimer, &QTimer::timeout, this, &MainWindow::refreshDisplayFromLatest);
+    m_displayTimer->start(50);
+}
+
+MainWindow::~MainWindow()
+{
+    if (m_fftPlan) fftw_destroy_plan(m_fftPlan);
+    if (m_fftIn)   fftw_free(m_fftIn);
+    if (m_fftOut)  fftw_free(m_fftOut);
+}
+
+QGroupBox *MainWindow::makeGroup(const QString &title, QLayout *innerLayout)
+{
+    auto *box = new QGroupBox(title);
+    box->setLayout(innerLayout);
+    return box;
 }
 
 QWidget *MainWindow::makeKnob(const QString &title, QDial *dial, QLabel *valueLabel)
@@ -104,10 +164,10 @@ QWidget *MainWindow::makeKnob(const QString &title, QDial *dial, QLabel *valueLa
 
     auto *titleLabel = new QLabel(title);
     titleLabel->setAlignment(Qt::AlignCenter);
-    titleLabel->setStyleSheet("color: #999999; font-size: 10px; font-weight: bold;");
+    titleLabel->setStyleSheet("color: #999999; font-size: 9px; font-weight: bold;");
 
     valueLabel->setAlignment(Qt::AlignCenter);
-    valueLabel->setStyleSheet("color: #33ff33; font-size: 11px; font-weight: bold; font-family: monospace;");
+    valueLabel->setStyleSheet("color: #33ff33; font-size: 10px; font-weight: bold; font-family: monospace;");
 
     layout->addWidget(titleLabel);
     layout->addWidget(dial, 0, Qt::AlignCenter);
@@ -118,11 +178,15 @@ QWidget *MainWindow::makeKnob(const QString &title, QDial *dial, QLabel *valueLa
 
 void MainWindow::applyDarkTheme()
 {
-    // Overall panel styling - dark instrument-panel look
     setStyleSheet(
         "QMainWindow { background-color: #1a1a1a; }"
         "QWidget { background-color: #1a1a1a; color: #cccccc; }"
         "QLabel { color: #cccccc; }"
+        "QGroupBox {"
+        "  border: 1px solid #444444; border-radius: 4px; margin-top: 8px;"
+        "  font-weight: bold; color: #999999;"
+        "}"
+        "QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; }"
         "QComboBox {"
         "  background-color: #2a2a2a; color: #33ff33; border: 1px solid #444444;"
         "  padding: 3px; border-radius: 2px;"
@@ -133,30 +197,26 @@ void MainWindow::applyDarkTheme()
         "}"
         "QPushButton:hover { background-color: #3a3a3a; }"
         "QPushButton:pressed { background-color: #444444; }"
-        "QDial {"
-        "  background-color: #2a2a2a;"
-        "}"
+        "QPushButton:checked { background-color: #2a5a2a; color: #33ff33; border: 1px solid #33ff33; }"
+        "QDial { background-color: #2a2a2a; }"
         );
 }
 
 void MainWindow::setupScopeDisplay()
 {
-    m_scopeDisplay->addGraph();   // ch0
-    m_scopeDisplay->addGraph();   // ch1
+    m_scopeDisplay->addGraph();
+    m_scopeDisplay->addGraph();
 
-    // Classic scope phosphor colors: green primary trace, amber/yellow secondary
-    QPen trace0Pen(QColor(51, 255, 51));    // phosphor green
+    QPen trace0Pen(QColor(51, 255, 51));
     trace0Pen.setWidth(2);
-    QPen trace1Pen(QColor(255, 191, 0));    // amber
+    QPen trace1Pen(QColor(255, 191, 0));
     trace1Pen.setWidth(2);
     m_scopeDisplay->graph(0)->setPen(trace0Pen);
     m_scopeDisplay->graph(1)->setPen(trace1Pen);
 
-    // Black CRT-style background
     m_scopeDisplay->setBackground(QBrush(QColor(0, 0, 0)));
     m_scopeDisplay->axisRect()->setBackground(QBrush(QColor(0, 0, 0)));
 
-    // Axis styling: dim green, like a scope graticule label
     QPen axisPen(QColor(100, 100, 100));
     m_scopeDisplay->xAxis->setBasePen(axisPen);
     m_scopeDisplay->yAxis->setBasePen(axisPen);
@@ -173,9 +233,7 @@ void MainWindow::setupScopeDisplay()
     m_scopeDisplay->yAxis->setLabel("Voltage (V)");
     m_scopeDisplay->yAxis->setRange(0, AdcRefVoltage);
 
-    // Graticule: fine dim-green grid, like a real scope's 8x10 division screen
     QPen majorGridPen(QColor(40, 70, 40));
-    majorGridPen.setStyle(Qt::SolidLine);
     QPen minorGridPen(QColor(25, 45, 25));
     minorGridPen.setStyle(Qt::DotLine);
 
@@ -187,12 +245,11 @@ void MainWindow::setupScopeDisplay()
     m_scopeDisplay->yAxis->grid()->setSubGridPen(minorGridPen);
     m_scopeDisplay->xAxis->setSubTicks(true);
     m_scopeDisplay->yAxis->setSubTicks(true);
-    // m_scopeDisplay->xAxis->ticker()->setSubTickCount(4);
-    // m_scopeDisplay->yAxis->ticker()->setSubTickCount(4);
 
-    // Zero-volt / center gridline slightly brighter, like scope center reticle
     m_scopeDisplay->xAxis->setTickLabelFont(QFont("Monospace", 8));
     m_scopeDisplay->yAxis->setTickLabelFont(QFont("Monospace", 8));
+
+    m_scopeDisplay->setInteractions(QCP::iRangeDrag);
 }
 
 void MainWindow::pushModeToFirmware()
@@ -218,14 +275,132 @@ void MainWindow::onModeDialChanged(int value)
 void MainWindow::onPinDialChanged(int value)
 {
     m_pinValueLabel->setText(value == 1 ? "A1" : "A0");
-    if (m_modeDial->value() == 0) {   // only meaningful in single-channel mode
+    if (m_modeDial->value() == 0) {
         pushModeToFirmware();
     }
 }
 
+void MainWindow::onRateDialMoved(int value)
+{
+    int snapped = qRound(value / double(m_rateStepKhz)) * m_rateStepKhz;
+    if (snapped != value) {
+        m_rateDial->blockSignals(true);
+        m_rateDial->setValue(snapped);
+        m_rateDial->blockSignals(false);
+    }
+    m_rateValueLabel->setText(QString("%1 kHz").arg(snapped));
+}
+
+void MainWindow::onRateDialReleased()
+{
+    m_customRateHz = static_cast<quint32>(m_rateDial->value()) * 1000;
+    m_daq->setSampleRateHz(m_customRateHz);
+    m_statusLabel->setText(QString("Rate set to %1 Hz - press RUN/one-shot again").arg(m_customRateHz));
+}
+
+void MainWindow::onToggleStepSize()
+{
+    m_rateStepKhz = (m_rateStepKhz == 5) ? 10 : 5;
+    m_rateDial->setSingleStep(m_rateStepKhz);
+    m_rateDial->setPageStep(m_rateStepKhz);
+    m_stepSizeBtn->setText(QString("Step: %1 kHz").arg(m_rateStepKhz));
+    onRateDialMoved(m_rateDial->value());
+}
+
+void MainWindow::onResetZoom()
+{
+    bool freqMode = m_domainToggleBtn->isChecked();
+
+    if (freqMode) {
+        double nyquist = currentSampleRateHz() / 2.0;
+        m_scopeDisplay->xAxis->setRange(0, nyquist);
+        m_scopeDisplay->yAxis->setRange(-60, 80);
+    } else {
+        if (m_latestT.isEmpty()) {
+            m_scopeDisplay->xAxis->setRange(0, 10);
+        } else {
+            m_scopeDisplay->xAxis->setRange(m_latestT.first(), m_latestT.last());
+        }
+        m_scopeDisplay->yAxis->setRange(0, AdcRefVoltage);
+    }
+    m_scopeDisplay->replot();
+}
+
+void MainWindow::onDomainToggled()
+{
+    bool freqMode = m_domainToggleBtn->isChecked();
+    m_domainToggleBtn->setText(freqMode ? "FREQ DOMAIN" : "TIME DOMAIN");
+
+    if (freqMode) {
+        m_scopeDisplay->xAxis->setLabel("Frequency (Hz)");
+        m_scopeDisplay->yAxis->setLabel("Magnitude (dB)");
+        redrawFreqDomain();
+    } else {
+        m_scopeDisplay->xAxis->setLabel("Time (ms)");
+        m_scopeDisplay->yAxis->setLabel("Voltage (V)");
+        redrawTimeDomain();
+    }
+    onResetZoom();
+}
+
+void MainWindow::onLongCaptureClicked()
+{
+    if (!m_isLongCapturing) {
+        QString path = QFileDialog::getSaveFileName(this, "Save capture as", QString(), "Binary (*.bin)");
+        if (path.isEmpty()) return;
+
+        if (m_daq->startLogging(path)) {
+            m_daq->startStreaming();
+            m_isLongCapturing = true;
+            m_longCaptureBtn->setText("LONG CAPTURE: ON");
+            m_statusLabel->setText("Logging to: " + path);
+        }
+    } else {
+        m_daq->stopStreaming();
+        m_daq->stopLogging();
+        m_isLongCapturing = false;
+        m_longCaptureBtn->setText("LONG CAPTURE: OFF");
+    }
+}
+
+bool MainWindow::eventFilter(QObject *obj, QEvent *event)
+{
+    if (obj == m_scopeDisplay && event->type() == QEvent::Wheel) {
+        handleScopeWheel(static_cast<QWheelEvent *>(event));
+        return true;
+    }
+    return QMainWindow::eventFilter(obj, event);
+}
+
+void MainWindow::handleScopeWheel(QWheelEvent *event)
+{
+    double factor = (event->angleDelta().y() > 0) ? (1.0 / 1.2) : 1.2;
+    QPointF pixelPos = event->position();   // Qt 5.15+; use event->pos() on older Qt
+
+    double xCenter = m_scopeDisplay->xAxis->pixelToCoord(pixelPos.x());
+    double yCenter = m_scopeDisplay->yAxis->pixelToCoord(pixelPos.y());
+
+    bool zoomX = !(event->modifiers() & Qt::ControlModifier);
+    bool zoomY = !(event->modifiers() & Qt::ShiftModifier);
+
+    if (zoomX) {
+        auto r = m_scopeDisplay->xAxis->range();
+        m_scopeDisplay->xAxis->setRange(xCenter - (xCenter - r.lower) * factor,
+                                        xCenter + (r.upper - xCenter) * factor);
+    }
+    if (zoomY) {
+        auto r = m_scopeDisplay->yAxis->range();
+        m_scopeDisplay->yAxis->setRange(yCenter - (yCenter - r.lower) * factor,
+                                        yCenter + (r.upper - yCenter) * factor);
+    }
+
+    m_scopeDisplay->replot();
+}
+
 double MainWindow::currentSampleRateHz() const
 {
-    return (m_modeDial->value() == 1) ? DualChannelRateHz : SingleChannelRateHz;
+    double totalRate = static_cast<double>(m_customRateHz);
+    return (m_modeDial->value() == 1) ? (totalRate / 2.0) : totalRate;
 }
 
 QVector<double> MainWindow::makeTimeAxisMs(int numSamples) const
@@ -242,6 +417,79 @@ QVector<double> MainWindow::rawToVoltage(const QVector<double> &raw) const
     QVector<double> volts(raw.size());
     for (int i = 0; i < raw.size(); ++i) volts[i] = (raw[i] / AdcMaxCount) * AdcRefVoltage;
     return volts;
+}
+
+void MainWindow::ensureFftPlan(int size)
+{
+    if (size == m_fftSize) return;
+
+    if (m_fftPlan) fftw_destroy_plan(m_fftPlan);
+    if (m_fftIn)   fftw_free(m_fftIn);
+    if (m_fftOut)  fftw_free(m_fftOut);
+
+    m_fftSize = size;
+    m_fftIn   = (double *)fftw_malloc(sizeof(double) * size);
+    m_fftOut  = (fftw_complex *)fftw_malloc(sizeof(fftw_complex) * (size / 2 + 1));
+    m_fftPlan = fftw_plan_dft_r2c_1d(size, m_fftIn, m_fftOut, FFTW_ESTIMATE);
+}
+
+void MainWindow::computeFft(const QVector<double> &samples, double sampleRateHz,
+                            QVector<double> &freqOut, QVector<double> &magDbOut)
+{
+    int n = samples.size();
+    if (n < 8) { freqOut.clear(); magDbOut.clear(); return; }
+    ensureFftPlan(n);
+
+    // Hann window to reduce spectral leakage
+    for (int i = 0; i < n; ++i) {
+        double w = 0.5 - 0.5 * std::cos(2.0 * M_PI * i / (n - 1));
+        m_fftIn[i] = samples[i] * w;
+    }
+
+    fftw_execute(m_fftPlan);
+
+    int bins = n / 2 + 1;
+    freqOut.resize(bins);
+    magDbOut.resize(bins);
+
+    for (int i = 0; i < bins; ++i) {
+        double re = m_fftOut[i][0], im = m_fftOut[i][1];
+        double mag = std::sqrt(re * re + im * im) / n;
+        magDbOut[i] = 20.0 * std::log10(mag + 1e-12);
+        freqOut[i] = i * sampleRateHz / n;
+    }
+}
+
+void MainWindow::redrawTimeDomain()
+{
+    if (m_latestT.isEmpty()) return;
+
+    m_scopeDisplay->graph(0)->setData(m_latestT, m_latestV0);
+    if (m_latestIsDual) {
+        m_scopeDisplay->graph(1)->setData(m_latestT, m_latestV1);
+    } else {
+        m_scopeDisplay->graph(1)->data()->clear();
+    }
+    m_scopeDisplay->replot();
+}
+
+void MainWindow::redrawFreqDomain()
+{
+    if (m_latestV0.isEmpty()) return;
+
+    double rate = currentSampleRateHz();
+    QVector<double> freq0, mag0;
+    computeFft(m_latestV0, rate, freq0, mag0);
+    m_scopeDisplay->graph(0)->setData(freq0, mag0);
+
+    if (m_latestIsDual) {
+        QVector<double> freq1, mag1;
+        computeFft(m_latestV1, rate, freq1, mag1);
+        m_scopeDisplay->graph(1)->setData(freq1, mag1);
+    } else {
+        m_scopeDisplay->graph(1)->data()->clear();
+    }
+    m_scopeDisplay->replot();
 }
 
 void MainWindow::refreshPortList()
@@ -270,25 +518,31 @@ void MainWindow::onConnectClicked()
 
 void MainWindow::onSingleBuffer(const QVector<double> &samples)
 {
-    QVector<double> t = makeTimeAxisMs(samples.size());
-    QVector<double> v = rawToVoltage(samples);
-
-    m_scopeDisplay->graph(0)->setData(t, v);
-    m_scopeDisplay->graph(1)->data()->clear();
-    m_scopeDisplay->xAxis->setRange(t.first(), t.last());
-    m_scopeDisplay->replot();
+    m_latestT = makeTimeAxisMs(samples.size());
+    m_latestV0 = rawToVoltage(samples);
+    m_latestIsDual = false;
+    m_haveNewData = true;
 }
 
 void MainWindow::onDualBuffer(const QVector<double> &ch0, const QVector<double> &ch1)
 {
-    QVector<double> t  = makeTimeAxisMs(ch0.size());
-    QVector<double> v0 = rawToVoltage(ch0);
-    QVector<double> v1 = rawToVoltage(ch1);
+    m_latestT = makeTimeAxisMs(ch0.size());
+    m_latestV0 = rawToVoltage(ch0);
+    m_latestV1 = rawToVoltage(ch1);
+    m_latestIsDual = true;
+    m_haveNewData = true;
+}
 
-    m_scopeDisplay->graph(0)->setData(t, v0);
-    m_scopeDisplay->graph(1)->setData(t, v1);
-    m_scopeDisplay->xAxis->setRange(t.first(), t.last());
-    m_scopeDisplay->replot();
+void MainWindow::refreshDisplayFromLatest()
+{
+    if (!m_haveNewData) return;
+    m_haveNewData = false;
+
+    if (m_domainToggleBtn->isChecked()) {
+        redrawFreqDomain();
+    } else {
+        redrawTimeDomain();
+    }
 }
 
 void MainWindow::onStatus(int state, quint32 overrun, int mode, int pin)
