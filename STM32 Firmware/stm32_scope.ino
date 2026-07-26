@@ -71,7 +71,8 @@ void applyConfig() {
     myADC.setPins(pinsBuf, 2);
     myADC.setScanMode();
     periodus = 1000000UL / userTriggerHz;
-  } else {
+  } 
+  else {
     pinsBuf[0] = singleChannelPin;
     pinMode(pinsBuf[0], INPUT_ANALOG);
     myADC.setPins(pinsBuf, 1);
